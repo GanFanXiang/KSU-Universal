@@ -1,0 +1,66 @@
+name: build-ksu-universal-6.1
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (android14-6.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    container:
+      image: ghcr.io/ylarod/ddk-min:android14-6.1-20260828@sha256:1dd6ac340b627a90a4031d6d0df6b129d8cc949b139fb56032c898f023d3d5d3
+      options: --privileged
+
+    steps:
+      - name: 检查 DDK 环境
+        run: |
+          set -e
+          echo "KDIR = ${KDIR:-none}"
+          echo "KERNEL_SRC = ${KERNEL_SRC:-none}"
+          clang --version | head -1
+          for d in "${KDIR:-}" "${KERNEL_SRC:-}" /opt/ddk/kdir/android14-6.1 /opt/ddk/kdir/* /opt/ddk/src/* /work/kdir/*; do
+            if [ -n "$d" ] && [ -f "$d/Makefile" ]; then
+              echo "FOUND_KDIR=$d"
+              echo "KDIR=$d" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+          if [ -z "${KDIR:-}" ]; then
+            echo "::error::no KDIR found"
+            ls -la /opt/ddk 2>/dev/null || true
+            exit 1
+          fi
+          cat "$KDIR/include/generated/utsrelease.h" 2>/dev/null || true
+
+      - uses: actions/checkout@v4
+
+      - name: 编译
+        run: |
+          set -e
+          cd kernel
+          make -C "$KDIR" M="$PWD" MO="$PWD" clean >/dev/null 2>&1 || true
+          make -C "$KDIR" M="$PWD" MO="$PWD" CONFIG_KSU=m CC=clang modules -j"$(nproc)"
+          ls -l kernelsu.ko
+
+      - name: 产物信息
+        run: |
+          f=kernel/kernelsu.ko
+          strings -a "$f" | grep -m1 "vermagic=" || true
+          nm -u "$f" 2>/dev/null | wc -l || true
+          ls -l "$f"
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: ksu_universal-android14-6.1
+          path: kernel/kernelsu.ko
+          if-no-files-found: error
